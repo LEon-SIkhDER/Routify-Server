@@ -1,13 +1,13 @@
 const express = require('express');
 const cors = require('cors');
 const app = express();
-const port = 3000;
+const port = process.env.PORT ||  3000;
 
 app.use(cors());
 const { MongoClient } = require('mongodb')
 
-// const dns = require("node:dns")
-// dns.setServers(['8.8.8.8', '1.1.1.1']);
+const dns = require("node:dns")
+dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 app.use(express.json());
 
@@ -25,7 +25,7 @@ async function connectToMongoDB() {
         const db = client.db("Routify")
         const userCollection = db.collection("users")
         const locationCollection = db.collection("locations")
-        await userCollection.createIndex({ email: 1 }, { unique: true }, undefined);
+        // await userCollection.createIndex({ email: 1 }, { unique: true }, undefined);
 
         app.post("/user", async (req, res) => {
             try {
