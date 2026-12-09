@@ -51,6 +51,7 @@ async function connectToMongoDB() {
                 res.status(400).send({
                     message: "Email required"
                 })
+                return
             }
             let query = { email }
             const totalCount = await locationCollection.countDocuments(query)
@@ -90,3 +91,5 @@ connectToMongoDB().catch(console.dir);
 app.listen(port, () => {
     console.log(`Example app listening on port ${port}`);
 });
+
+module.exports = app
