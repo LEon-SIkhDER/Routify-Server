@@ -3,7 +3,7 @@ const cors = require('cors');
 const app = express();
 const port = 3000;
 
-app.use(cors({ origin: "http://localhost:5173" }));
+app.use(cors());
 const { MongoClient } = require('mongodb')
 
 const dns = require("node:dns")
