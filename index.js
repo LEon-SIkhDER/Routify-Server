@@ -256,7 +256,7 @@ async function connectToMongoDB() {
         // * location --------------------------------------------------------------------------
 
         app.get("/locations", async (req, res) => {
-            const { email, locationName } = req.query
+            const { email, locationName, owner } = req.query
             if (!email) {
                 res.status(400).send({
                     message: "Email required"
@@ -269,6 +269,9 @@ async function connectToMongoDB() {
                     { locationName: { $regex: locationName, $options: "i" } },
                     { description: { $regex: locationName, $options: "i" } }
                 ];
+            }
+            if (owner) {
+                query.owner = owner
             }
             const totalCount = await locationCollection.countDocuments(query)
             const result = await locationCollection.find(query).toArray()
@@ -289,17 +292,25 @@ async function connectToMongoDB() {
         app.delete("/location/:id", async (req, res) => {
             const { id } = req.params
             const query = { _id: new ObjectId(id) }
-            const projection = { _id: 0, images: 1 }
+            const projection = { projection: { _id: 0, images: 1 } }
 
-            const images = await locationCollection.findOne(query, projection)
+            const location = await locationCollection.findOne(query, projection)
 
-            deleteMultipleImages(images.map((image) => image.publicId))
+            deleteMultipleImages(location.images.map((image) => image.publicId))
 
             const result = await locationCollection.deleteOne(query)
 
             res.send(result)
         })
 
+        // * get all owner names 
+
+        app.get("/owners", async (req, res) => {
+            const projection = { projection: { _id: 0, owner: 1 } }
+            const result = await locationCollection.find({}, projection).toArray()
+            const owners = [...new Set(result.map((object) => object.owner).filter((value) => value))]
+            res.send(owners)
+        })
         await userCollection.createIndex({ email: 1 }, { unique: true }, undefined);
         console.log("You successfully connected to MongoDB!")
 
