@@ -6,7 +6,7 @@ const port = process.env.PORT || 3000;
 app.use(cors());
 const { MongoClient } = require('mongodb')
 
-const dns = require("node:dns")
+const dns = require("node:dns");
 dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 app.use(express.json());
@@ -18,6 +18,67 @@ app.get('/', (req, res) => {
 
 
 require('dotenv').config();
+
+const getDestinationUrl = async (url) => {
+    try {
+        const response = await fetch(url, {
+            redirect: "follow"
+        });
+
+        const finalUrl = new URL(response.url);
+        const path = decodeURIComponent(finalUrl.href);
+
+        console.log("Final URL:", response.url);
+
+        let coordinates;
+
+        // Type 1: Actual pinned coordinates
+        if (path.includes("!3d") && path.includes("!4d")) {
+            const pin = path.split("!3d")[1].split("!4d");
+
+            coordinates = [
+                pin[0],
+                pin[1].split("!")[0]
+            ];
+        }
+
+        // Type 2: Search coordinates
+        else if (finalUrl.pathname.includes("/search/")) {
+            coordinates = finalUrl.pathname
+                .split("/search/")[1]
+                .split(",");
+        }
+
+        // Type 3: Map center coordinates
+        else if (path.includes("/@")) {
+            coordinates = path.split("/@")[1].split(",");
+        }
+
+        if (!coordinates || coordinates.length < 2) {
+            return url
+        }
+
+        const lat = Number(coordinates[0]);
+        const lng = Number(coordinates[1]);
+
+        if (
+            !Number.isFinite(lat) ||
+            !Number.isFinite(lng) ||
+            Math.abs(lat) > 90 ||
+            Math.abs(lng) > 180
+        ) {
+            return url
+        }
+
+        // return { lat, lng };
+        return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving&dir_action=navigate`
+
+    } catch (error) {
+        console.error(error);
+        return url;
+    }
+};
+
 const client = new MongoClient(process.env.DATABASE_URL);
 
 async function connectToMongoDB() {
@@ -62,6 +123,9 @@ async function connectToMongoDB() {
             const data = req.body
             data.createdAt = new Date()
             data.updatedAt = new Date()
+            const destinationUrl = await getDestinationUrl(data.mapUrl)
+            console.log(destinationUrl)
+            data.destinationUrl = destinationUrl || data.mapUrl
             const result = await locationCollection.insertOne(data)
             res.send(result)
         })
@@ -74,11 +138,7 @@ async function connectToMongoDB() {
 
 
 
-
-
-
         await userCollection.createIndex({ email: 1 }, { unique: true }, undefined);
-
         console.log("You successfully connected to MongoDB!")
 
     } catch (err) {
@@ -86,6 +146,8 @@ async function connectToMongoDB() {
     }
 }
 connectToMongoDB().catch(console.dir);
+
+// const shortUrl = "https://maps.app.goo.gl/JWTPHZSHQC57S3ts7";
 
 
 app.listen(port, () => {
