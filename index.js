@@ -6,10 +6,18 @@ const port = process.env.PORT || 3000;
 app.use(cors());
 const { MongoClient, ObjectId } = require('mongodb')
 
+const cloudinary = require('cloudinary').v2;
+require('dotenv').config();
 const dns = require("node:dns");
+
 dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 app.use(express.json());
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET
+});
 
 app.get('/', (req, res) => {
     res.send('Hello World!');
@@ -17,7 +25,6 @@ app.get('/', (req, res) => {
 
 
 
-require('dotenv').config();
 
 const getDestinationUrl = async (url) => {
     try {
@@ -79,6 +86,27 @@ const getDestinationUrl = async (url) => {
     }
 };
 
+const deleteImage = async (publicId) => {
+    const result = await cloudinary.uploader.destroy(publicId, {
+        resource_type: "image",
+        invalidate: true
+    });
+
+    return result;
+};
+
+const deleteMultipleImages = async (publicIds) => {
+    await cloudinary.api.delete_resources(
+        publicIds,
+        {
+            resource_type: "image",
+            type: "upload",
+            invalidate: true
+        }
+    );
+}
+
+
 const client = new MongoClient(process.env.DATABASE_URL);
 
 async function connectToMongoDB() {
@@ -106,7 +134,7 @@ async function connectToMongoDB() {
         // * location --------------------------------------------------------------------------
 
         app.get("/locations", async (req, res) => {
-            const { email } = req.query
+            const { email, locationName } = req.query
             if (!email) {
                 res.status(400).send({
                     message: "Email required"
@@ -114,6 +142,9 @@ async function connectToMongoDB() {
                 return
             }
             let query = { email }
+            if (locationName) {
+                query.locationName = { $regex: locationName, $options: "i" }
+            }
             const totalCount = await locationCollection.countDocuments(query)
             const result = await locationCollection.find(query).toArray()
             res.send({ result, totalCount })
@@ -133,17 +164,16 @@ async function connectToMongoDB() {
         app.delete("/location/:id", async (req, res) => {
             const { id } = req.params
             const query = { _id: new ObjectId(id) }
+            const projection = { _id: 0, images: 1 }
+
+            const images = await locationCollection.findOne(query, projection)
+
+            deleteMultipleImages(images.map((image) => image.publicId))
+
             const result = await locationCollection.deleteOne(query)
+
             res.send(result)
         })
-
-
-
-
-
-
-
-
 
         await userCollection.createIndex({ email: 1 }, { unique: true }, undefined);
         console.log("You successfully connected to MongoDB!")
@@ -155,6 +185,7 @@ async function connectToMongoDB() {
 connectToMongoDB().catch(console.dir);
 
 // const shortUrl = "https://maps.app.goo.gl/JWTPHZSHQC57S3ts7";
+
 
 
 app.listen(port, () => {
