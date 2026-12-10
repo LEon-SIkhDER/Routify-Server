@@ -4,7 +4,7 @@ const app = express();
 const port = process.env.PORT || 3000;
 
 app.use(cors());
-const { MongoClient } = require('mongodb')
+const { MongoClient, ObjectId } = require('mongodb')
 
 const dns = require("node:dns");
 dns.setServers(['8.8.8.8', '1.1.1.1']);
@@ -103,7 +103,7 @@ async function connectToMongoDB() {
             }
         })
 
-        // * map --------------------------------------------------------------------------
+        // * location --------------------------------------------------------------------------
 
         app.get("/locations", async (req, res) => {
             const { email } = req.query
@@ -127,6 +127,13 @@ async function connectToMongoDB() {
             console.log(destinationUrl)
             data.destinationUrl = destinationUrl || data.mapUrl
             const result = await locationCollection.insertOne(data)
+            res.send(result)
+        })
+
+        app.delete("/location/:id", async (req, res) => {
+            const { id } = req.params
+            const query = { _id: new ObjectId(id) }
+            const result = await locationCollection.deleteOne(query)
             res.send(result)
         })
 
