@@ -25,66 +25,184 @@ app.get('/', (req, res) => {
 
 
 
-
 const getDestinationUrl = async (url) => {
     try {
-        const response = await fetch(url, {
-            redirect: "follow"
-        });
+        if (!url || typeof url !== "string") return url;
 
-        const finalUrl = new URL(response.url);
-        const path = decodeURIComponent(finalUrl.href);
+        const isGoogleHost = (hostname) =>
+            hostname === "maps.app.goo.gl" ||
+            hostname === "goo.gl" ||
+            hostname === "google.com" ||
+            hostname.endsWith(".google.com");
 
-        console.log("Final URL:", response.url);
-
-        let coordinates;
-
-        // Type 1: Actual pinned coordinates
-        if (path.includes("!3d") && path.includes("!4d")) {
-            const pin = path.split("!3d")[1].split("!4d");
-
-            coordinates = [
-                pin[0],
-                pin[1].split("!")[0]
-            ];
-        }
-
-        // Type 2: Search coordinates
-        else if (finalUrl.pathname.includes("/search/")) {
-            coordinates = finalUrl.pathname
-                .split("/search/")[1]
-                .split(",");
-        }
-
-        // Type 3: Map center coordinates
-        else if (path.includes("/@")) {
-            coordinates = path.split("/@")[1].split(",");
-        }
-
-        if (!coordinates || coordinates.length < 2) {
-            return url
-        }
-
-        const lat = Number(coordinates[0]);
-        const lng = Number(coordinates[1]);
+        const inputUrl = new URL(url);
 
         if (
-            !Number.isFinite(lat) ||
-            !Number.isFinite(lng) ||
-            Math.abs(lat) > 90 ||
-            Math.abs(lng) > 180
+            !["https:", "http:"].includes(inputUrl.protocol) ||
+            !isGoogleHost(inputUrl.hostname)
         ) {
-            return url
+            return url;
         }
 
-        // return { lat, lng };
-        return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving&dir_action=navigate`
+        const response = await fetch(inputUrl.href, {
+            redirect: "follow",
+            signal: AbortSignal.timeout(10000),
+            headers: {
+                "User-Agent": "Mozilla/5.0"
+            }
+        });
+
+        if (!response.ok) return url;
+
+        const finalUrl = new URL(response.url);
+
+        if (!isGoogleHost(finalUrl.hostname)) return url;
+
+        const decodedUrl = decodeURIComponent(finalUrl.href);
+
+        let destination = null;
+
+        // Validate and format coordinates
+        const getValidCoordinates = (value) => {
+            const match = String(value).match(
+                /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/
+            );
+
+            if (!match) return null;
+
+            const lat = Number(match[1]);
+            const lng = Number(match[2]);
+
+            if (
+                !Number.isFinite(lat) ||
+                !Number.isFinite(lng) ||
+                Math.abs(lat) > 90 ||
+                Math.abs(lng) > 180
+            ) {
+                return null;
+            }
+
+            return `${lat},${lng}`;
+        };
+
+        // 1. Actual pinned coordinates
+        const pinMatch = decodedUrl.match(
+            /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/
+        );
+
+        if (pinMatch) {
+            destination = getValidCoordinates(
+                `${pinMatch[1]},${pinMatch[2]}`
+            );
+        }
+
+        // 2. Destination coordinates or address
+        const destinationParams = [
+            "destination",
+            "daddr",
+            "query",
+            "q"
+        ];
+
+        let addressDestination = null;
+
+        if (!destination) {
+            for (const param of destinationParams) {
+                const value = finalUrl.searchParams.get(param);
+
+                if (!value) continue;
+
+                const coordinates = getValidCoordinates(value);
+
+                if (coordinates) {
+                    destination = coordinates;
+                    break;
+                }
+
+                if (!addressDestination && value.trim()) {
+                    addressDestination = value.trim();
+                }
+            }
+        }
+
+        // 3. Search URL coordinates
+        if (!destination) {
+            const searchMatch = finalUrl.pathname.match(
+                /\/search\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/
+            );
+
+            if (searchMatch) {
+                destination = getValidCoordinates(
+                    `${searchMatch[1]},${searchMatch[2]}`
+                );
+            }
+        }
+
+        // 4. Place URL coordinates or place name
+        if (!destination) {
+            const placeMatch = finalUrl.pathname.match(
+                /\/place\/([^/]+)/
+            );
+
+            if (placeMatch) {
+                const placeName = decodeURIComponent(placeMatch[1])
+                    .replace(/\+/g, " ")
+                    .trim();
+
+                destination = getValidCoordinates(placeName);
+
+                if (!destination && placeName) {
+                    addressDestination = placeName;
+                }
+            }
+        }
+
+        // 5. Use address if coordinates aren't available
+        if (!destination && addressDestination) {
+            destination = addressDestination;
+        }
+
+        // 6. Map center coordinates (last fallback)
+        if (!destination) {
+            const centerMatch = decodedUrl.match(
+                /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/
+            );
+
+            if (centerMatch) {
+                destination = getValidCoordinates(
+                    `${centerMatch[1]},${centerMatch[2]}`
+                );
+            }
+        }
+
+        if (!destination) {
+            console.log("Destination not found:", finalUrl.href);
+            return url;
+        }
+
+        // Generate navigation URL
+        const destinationUrl = new URL(
+            "https://www.google.com/maps/dir/"
+        );
+
+        destinationUrl.search = new URLSearchParams({
+            api: "1",
+            destination,
+            travelmode: "driving",
+            dir_action: "navigate"
+        }).toString();
+
+        console.log("Converted destination:", destinationUrl.href);
+
+        return destinationUrl.href;
 
     } catch (error) {
-        console.error(error);
+        console.error("Destination URL error:", error);
         return url;
     }
 };
+
+
 
 const deleteImage = async (publicId) => {
     const result = await cloudinary.uploader.destroy(publicId, {
@@ -115,6 +233,10 @@ async function connectToMongoDB() {
         const userCollection = db.collection("users")
         const locationCollection = db.collection("locations")
 
+
+
+
+
         app.post("/user", async (req, res) => {
             try {
                 const data = req.body
@@ -143,7 +265,10 @@ async function connectToMongoDB() {
             }
             let query = { email }
             if (locationName) {
-                query.locationName = { $regex: locationName, $options: "i" }
+                query.$or = [
+                    { locationName: { $regex: locationName, $options: "i" } },
+                    { description: { $regex: locationName, $options: "i" } }
+                ];
             }
             const totalCount = await locationCollection.countDocuments(query)
             const result = await locationCollection.find(query).toArray()
@@ -185,7 +310,6 @@ async function connectToMongoDB() {
 connectToMongoDB().catch(console.dir);
 
 // const shortUrl = "https://maps.app.goo.gl/JWTPHZSHQC57S3ts7";
-
 
 
 app.listen(port, () => {
