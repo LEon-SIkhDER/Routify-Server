@@ -278,6 +278,18 @@ async function connectToMongoDB() {
             res.send({ result, totalCount })
         })
 
+        app.patch("/location/:id", async (req, res) => {
+            const { id } = req.params
+            const data = req.body
+            data.updatedAt = new Date()
+            const update = {
+                $set: data
+            }
+            const query = { _id: new ObjectId(id) }
+            const result = await locationCollection.updateOne(query, update)
+            res.send(result)
+        })
+
         app.post("/location", async (req, res) => {
             const data = req.body
             data.createdAt = new Date()
