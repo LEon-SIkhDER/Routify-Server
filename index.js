@@ -306,8 +306,9 @@ async function connectToMongoDB() {
         // * get all owner names 
 
         app.get("/owners", async (req, res) => {
+            const { email } = req.query
             const projection = { projection: { _id: 0, owner: 1 } }
-            const result = await locationCollection.find({}, projection).toArray()
+            const result = await locationCollection.find({ email }, projection).toArray()
             const owners = [...new Set(result.map((object) => object.owner).filter((value) => value))]
             res.send(owners)
         })
