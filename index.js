@@ -214,6 +214,7 @@ const deleteImage = async (publicId) => {
 };
 
 const deleteMultipleImages = async (publicIds) => {
+    if (!publicIds?.length) return null
     await cloudinary.api.delete_resources(
         publicIds,
         {
@@ -308,7 +309,9 @@ async function connectToMongoDB() {
 
             const location = await locationCollection.findOne(query, projection)
 
-            deleteMultipleImages(location.images.map((image) => image.publicId))
+            if (location.images.length > 0) {
+                deleteMultipleImages(location.images.map((image) => image.public_id))
+            }
 
             const result = await locationCollection.deleteOne(query)
 
