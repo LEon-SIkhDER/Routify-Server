@@ -257,7 +257,7 @@ async function connectToMongoDB() {
         // * location --------------------------------------------------------------------------
 
         app.get("/locations", async (req, res) => {
-            const { email, locationName, owner } = req.query
+            const { email, locationName, owner, skip, limit } = req.query
             if (!email) {
                 res.status(400).send({
                     message: "Email required"
@@ -275,7 +275,7 @@ async function connectToMongoDB() {
                 query.owner = owner
             }
             const totalCount = await locationCollection.countDocuments(query)
-            const result = await locationCollection.find(query).toArray()
+            const result = await locationCollection.find(query).sort({ _id: -1 }).skip(Number(skip) || 0).limit(Number(limit) || 0).toArray()
             res.send({ result, totalCount })
         })
 
@@ -327,6 +327,29 @@ async function connectToMongoDB() {
             const owners = [...new Set(result.map((object) => object.owner).filter((value) => value))]
             res.send(owners)
         })
+
+        // * favorite
+        app.patch("/favorite/:id", async (req, res) => {
+            const { id } = req.params
+            const query = { _id: new ObjectId(id) }
+            const { isFavorite } = req.body
+            const update = {
+                $set: { isFavorite: Boolean(isFavorite) }
+            }
+            const result = await locationCollection.updateOne(query, update)
+            res.send(result)
+        })
+
+
+
+
+
+
+
+
+
+
+
         await userCollection.createIndex({ email: 1 }, { unique: true }, undefined);
         console.log("You successfully connected to MongoDB!")
 
