@@ -257,7 +257,7 @@ async function connectToMongoDB() {
         // * location --------------------------------------------------------------------------
 
         app.get("/locations", async (req, res) => {
-            const { email, locationName, owner, skip, limit } = req.query
+            const { email, locationName, owner, skip, limit, favoriteFirst } = req.query
             if (!email) {
                 res.status(400).send({
                     message: "Email required"
@@ -274,8 +274,15 @@ async function connectToMongoDB() {
             if (owner) {
                 query.owner = owner
             }
+            
+            const sort = {}
+            if (favoriteFirst === "true") {
+                sort.isFavorite = -1
+            }
+            sort._id = -1
+
             const totalCount = await locationCollection.countDocuments(query)
-            const result = await locationCollection.find(query).sort({ _id: -1 }).skip(Number(skip) || 0).limit(Number(limit) || 0).toArray()
+            const result = await locationCollection.find(query).sort(sort).skip(Number(skip) || 0).limit(Number(limit) || 0).toArray()
             res.send({ result, totalCount })
         })
 
