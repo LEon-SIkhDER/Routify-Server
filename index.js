@@ -274,7 +274,7 @@ async function connectToMongoDB() {
             if (owner) {
                 query.owner = owner
             }
-            
+
             const sort = {}
             if (favoriteFirst === "true") {
                 sort.isFavorite = -1
@@ -347,14 +347,90 @@ async function connectToMongoDB() {
             res.send(result)
         })
 
+        // * users ----------------------------------------------
+        app.get("/user", async (req, res) => {
+            const { email } = req.query
+            const result = await userCollection.findOne({ email })
+            res.send(result)
+        })
+
+        // * profile Info
+
+        app.get("/profile/info", async (req, res) => {
+            try {
+                const { email } = req.query
+                if (!email) {
+                    res.status(400).send({
+                        message: "Email required"
+                    })
+                    return
+                }
+
+                const [totalPlaces, owners, totalFavorites] = await Promise.all([
+                    locationCollection.countDocuments({ email }),
+                    locationCollection.distinct("owner", { email }),
+                    locationCollection.countDocuments({ email, isFavorite: true })
+                ])
+
+                const totalOwners = owners.filter((owner) => owner).length
+
+                res.send({
+                    totalPlaces,
+                    totalOwners,
+                    totalFavorites
+                })
+            } catch (error) {
+                console.error("Profile info error:", error)
+                res.status(500).send({ message: "Failed to fetch profile info" })
+            }
+        })
+        // * profile update 
+        // Update user profile (displayName & photoURL)
+        app.patch("/user", async (req, res) => {
+            try {
+                const { email, displayName, photoURL } = req.body;
+
+                if (!email || !displayName?.trim()) {
+                    return res.status(400).send({ message: "Email and displayName are required" });
+                }
+
+                const query = { email };
+                const updateDoc = {
+                    $set: {
+                        displayName: displayName.trim(),
+                        photoURL: photoURL || "",
+                    },
+                };
 
 
+                const result = await userCollection.updateOne(query, updateDoc);
 
-
-
-
-
-
+                res.send(result);
+            } catch (error) {
+                res.status(500).send({ message: error.message || "Failed to update user" });
+            }
+        });
+        // * user settings
+        app.get("/user/settings", async (req, res) => {
+            try {
+                const { email } = req.query
+                if (!email) {
+                    return res.status(400).send({ message: "Email is required" })
+                }
+                const projection = { projection: { _id: 0, settings: 1 } }
+                const result = await userCollection.findOne({ email }, projection)
+                res.send(result?.settings || {})
+            } catch (error) {
+                res.status(500).send({ message: "Failed to fetch settings" })
+            }
+        })
+        app.patch("/user/settings", async (req, res) => {
+            const { email } = req.query
+            const data = req.body
+            const update = { $set: data }
+            const result = await userCollection.updateOne({ email }, update)
+            res.send(result)
+        })
 
 
         await userCollection.createIndex({ email: 1 }, { unique: true }, undefined);
