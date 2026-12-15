@@ -238,21 +238,7 @@ async function connectToMongoDB() {
 
 
 
-        app.post("/user", async (req, res) => {
-            try {
-                const data = req.body
-                console.log(data)
-                data.createdAt = new Date()
-                data.updatedAt = new Date()
-                const result = await userCollection.insertOne(data)
-                res.send(result)
-            } catch (error) {
-                if (error.code === 11000) {
-                    return res.status(200).send({ message: "Login successful" });
-                }
-                res.status(500).send({ message: "Failed to create user" });
-            }
-        })
+
 
         // * location --------------------------------------------------------------------------
 
@@ -348,10 +334,36 @@ async function connectToMongoDB() {
         })
 
         // * users ----------------------------------------------
+        const defaultUserSettings = {
+            theme: "dark",
+            favoriteFirst: false,
+            paginationLimit: 20,
+        }
+
         app.get("/user", async (req, res) => {
             const { email } = req.query
             const result = await userCollection.findOne({ email })
             res.send(result)
+        })
+
+        app.post("/user", async (req, res) => {
+            try {
+                const data = req.body
+                console.log(data)
+                data.createdAt = new Date()
+                data.updatedAt = new Date()
+                data.settings = {
+                    ...defaultUserSettings,
+                    ...(data.settings || {}),
+                }
+                const result = await userCollection.insertOne(data)
+                res.send(result)
+            } catch (error) {
+                if (error.code === 11000) {
+                    return res.status(200).send({ message: "Login successful" });
+                }
+                res.status(500).send({ message: "Failed to create user" });
+            }
         })
 
         // * profile Info
@@ -419,17 +431,34 @@ async function connectToMongoDB() {
                 }
                 const projection = { projection: { _id: 0, settings: 1 } }
                 const result = await userCollection.findOne({ email }, projection)
-                res.send(result?.settings || {})
+                res.send(result)
             } catch (error) {
                 res.status(500).send({ message: "Failed to fetch settings" })
             }
         })
         app.patch("/user/settings", async (req, res) => {
-            const { email } = req.query
-            const data = req.body
-            const update = { $set: data }
-            const result = await userCollection.updateOne({ email }, update)
-            res.send(result)
+            try {
+                const { email } = req.query
+                if (!email) {
+                    return res.status(400).send({ message: "Email is required" })
+                }
+
+                const data = req.body
+                if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length === 0) {
+                    return res.status(400).send({ message: "Settings data is required" })
+                }
+
+                const settingsUpdate = { updatedAt: new Date() }
+                for (const [key, value] of Object.entries(data)) {
+                    settingsUpdate[`settings.${key}`] = value
+                }
+
+                const update = { $set: settingsUpdate }
+                const result = await userCollection.updateOne({ email }, update)
+                res.send(result)
+            } catch (error) {
+                res.status(500).send({ message: "Failed to update settings" })
+            }
         })
 
 
