@@ -233,6 +233,8 @@ async function connectToMongoDB() {
         const db = client.db("Routify")
         const userCollection = db.collection("users")
         const locationCollection = db.collection("locations")
+        const clickHistoryCollection = db.collection("clickHistory")
+
 
 
 
@@ -459,6 +461,52 @@ async function connectToMongoDB() {
             } catch (error) {
                 res.status(500).send({ message: "Failed to update settings" })
             }
+        })
+
+        // * get coordinates
+        app.get("/coordinates", async (req, res) => {
+            try {
+                const { email } = req.query
+
+                if (!email) {
+                    return res.status(400).send({ message: "Email required" })
+                }
+
+                const projection = {
+                    projection: {
+                        _id: 0,
+                        mapUrl: 1,
+                        destinationUrl: 1
+                    }
+                }
+
+                const locations = await locationCollection
+                    .find({ email }, projection)
+                    .toArray()
+
+                const result = await Promise.all(
+                    locations.map(async (location) => {
+                        const url = location.destinationUrl || location.mapUrl
+                        const destinationUrl = await getDestinationUrl(url)
+
+                        return {
+                            url,
+                            destinationUrl,
+                            coordinates: new URL(destinationUrl).searchParams.get("destination")
+                        }
+                    })
+                )
+
+                res.send(result)
+            } catch (error) {
+                res.status(500).send({ message: error.message || "Failed to fetch coordinates" })
+            }
+        })
+
+        // * users
+        app.get("/users", async (req, res) => {
+            const result = await userCollection.find().toArray()
+            res.send(result)
         })
 
 
