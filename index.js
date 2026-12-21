@@ -176,7 +176,6 @@ const getDestinationUrl = async (url) => {
         }
 
         if (!destination) {
-            console.log("Destination not found:", finalUrl.href);
             return url;
         }
 
@@ -192,7 +191,6 @@ const getDestinationUrl = async (url) => {
             dir_action: "navigate"
         }).toString();
 
-        console.log("Converted destination:", destinationUrl.href);
 
         return destinationUrl.href;
 
@@ -291,7 +289,6 @@ async function connectToMongoDB() {
             data.createdAt = new Date()
             data.updatedAt = new Date()
             const destinationUrl = await getDestinationUrl(data.mapUrl)
-            console.log(destinationUrl)
             data.destinationUrl = destinationUrl || data.mapUrl
             const result = await locationCollection.insertOne(data)
             res.send(result)
@@ -351,7 +348,6 @@ async function connectToMongoDB() {
         app.post("/user", async (req, res) => {
             try {
                 const data = req.body
-                console.log(data)
                 data.createdAt = new Date()
                 data.updatedAt = new Date()
                 data.settings = {
@@ -507,6 +503,27 @@ async function connectToMongoDB() {
         app.get("/users", async (req, res) => {
             const result = await userCollection.find().toArray()
             res.send(result)
+        })
+
+        app.get("/user/data", async (req, res) => {
+            try {
+                const { email } = req.query
+
+                if (typeof email !== "string" || !email.trim()) {
+                    return res.status(400).send({ message: "Email is required" })
+                }
+
+                const normalizedEmail = email.trim()
+                const [userData, locations] = await Promise.all([
+                    userCollection.findOne({ email: normalizedEmail }),
+                    locationCollection.find({ email: normalizedEmail }).toArray()
+                ])
+
+                res.send({ userData, locations })
+            } catch (error) {
+                console.error("User data error:", error)
+                res.status(500).send({ message: "Failed to fetch user data" })
+            }
         })
 
 
