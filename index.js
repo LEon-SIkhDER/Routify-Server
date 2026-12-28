@@ -9,6 +9,7 @@ const { MongoClient, ObjectId } = require('mongodb')
 const cloudinary = require('cloudinary').v2;
 require('dotenv').config();
 const dns = require("node:dns");
+const { suggestLocationIcon } = require("./services/iconSelectionService");
 
 dns.setServers(['8.8.8.8', '1.1.1.1']);
 
@@ -24,6 +25,37 @@ app.get('/', (req, res) => {
 });
 
 
+app.post("/location/icon-suggestion", async (req, res) => {
+    const { title, description } = req.body || {};
+    if (typeof title !== "string" || !title.trim()) {
+        return res.status(400).send({ message: "A location title is required" });
+    }
+
+    try {
+        const result = await suggestLocationIcon(title, description);
+        return res.send(result);
+    } catch (error) {
+        console.error("Location icon suggestion error:", error.message);
+        return res.status(500).send({ message: "Failed to suggest a location icon" });
+    }
+});
+
+const resolveIconFields = async (title, description) => {
+    if (typeof title !== "string" || !title.trim()) {
+        return { iconLibrary: "lucide", iconPack: "lucide", iconName: "MapPin" };
+    }
+    try {
+        const suggested = await suggestLocationIcon(title, description);
+        return {
+            iconLibrary: suggested?.library || "lucide",
+            iconPack: suggested?.pack || "lucide",
+            iconName: suggested?.name || "MapPin",
+        };
+    } catch (error) {
+        console.error("Resolve location icon error:", error.message);
+        return { iconLibrary: "lucide", iconPack: "lucide", iconName: "MapPin" };
+    }
+};
 
 const getDestinationUrl = async (url) => {
     try {
@@ -127,8 +159,9 @@ const getDestinationUrl = async (url) => {
 
         // 3. Search URL coordinates
         if (!destination) {
-            const searchMatch = finalUrl.pathname.match(
-                /\/search\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/
+            const decodedPath = decodeURIComponent(finalUrl.pathname).replace(/\+/g, " ");
+            const searchMatch = decodedPath.match(
+                /\/search\/\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/
             );
 
             if (searchMatch) {
@@ -273,25 +306,63 @@ async function connectToMongoDB() {
         })
 
         app.patch("/location/:id", async (req, res) => {
-            const { id } = req.params
-            const data = req.body
-            data.updatedAt = new Date()
-            const update = {
-                $set: data
+            try {
+                const { id } = req.params;
+                const data = { ...(req.body || {}), updatedAt: new Date() };
+                const query = { _id: new ObjectId(id) };
+
+                const existing = await locationCollection.findOne(query, {
+                    projection: { _id: 0, locationName: 1, description: 1, iconName: 1, mapUrl: 1 }
+                });
+
+                if (existing) {
+                    if (
+                        typeof data.mapUrl === "string" &&
+                        data.mapUrl.trim() &&
+                        data.mapUrl !== existing.mapUrl
+                    ) {
+                        const destinationUrl = await getDestinationUrl(data.mapUrl);
+                        data.destinationUrl = destinationUrl || data.mapUrl;
+                    }
+
+                    if (!data.iconName) {
+                        const nextTitle = data.locationName ?? existing.locationName;
+                        const nextDescription = data.description ?? existing.description;
+                        const titleChanged =
+                            typeof data.locationName === "string" &&
+                            data.locationName !== existing.locationName;
+                        const descChanged =
+                            typeof data.description === "string" &&
+                            data.description !== existing.description;
+                        if (!existing.iconName || titleChanged || descChanged) {
+                            Object.assign(data, await resolveIconFields(nextTitle, nextDescription));
+                        }
+                    }
+                }
+
+                const update = { $set: data };
+                const result = await locationCollection.updateOne(query, update);
+                res.send(result);
+            } catch (error) {
+                res.status(500).send({ message: error.message || "Failed to update location" });
             }
-            const query = { _id: new ObjectId(id) }
-            const result = await locationCollection.updateOne(query, update)
-            res.send(result)
         })
 
         app.post("/location", async (req, res) => {
-            const data = req.body
-            data.createdAt = new Date()
-            data.updatedAt = new Date()
-            const destinationUrl = await getDestinationUrl(data.mapUrl)
-            data.destinationUrl = destinationUrl || data.mapUrl
-            const result = await locationCollection.insertOne(data)
-            res.send(result)
+            try {
+                const data = { ...(req.body || {}) };
+                data.createdAt = new Date();
+                data.updatedAt = new Date();
+                const destinationUrl = await getDestinationUrl(data.mapUrl);
+                data.destinationUrl = destinationUrl || data.mapUrl;
+                if (!data.iconName) {
+                    Object.assign(data, await resolveIconFields(data.locationName, data.description));
+                }
+                const result = await locationCollection.insertOne(data);
+                res.send(result);
+            } catch (error) {
+                res.status(500).send({ message: error.message || "Failed to save location" });
+            }
         })
 
         app.delete("/location/:id", async (req, res) => {
@@ -470,7 +541,11 @@ async function connectToMongoDB() {
 
                 const projection = {
                     projection: {
-                        _id: 0,
+                        locationName: 1,
+                        owner: 1,
+                        iconLibrary: 1,
+                        iconPack: 1,
+                        iconName: 1,
                         mapUrl: 1,
                         destinationUrl: 1
                     }
@@ -484,11 +559,23 @@ async function connectToMongoDB() {
                     locations.map(async (location) => {
                         const url = location.destinationUrl || location.mapUrl
                         const destinationUrl = await getDestinationUrl(url)
+                        let coordinates = null
+                        try {
+                            coordinates = new URL(destinationUrl).searchParams.get("destination")
+                        } catch {
+                            coordinates = null
+                        }
 
                         return {
+                            _id: location._id,
+                            locationName: location.locationName || "",
+                            owner: location.owner || "",
+                            iconLibrary: location.iconLibrary || null,
+                            iconPack: location.iconPack || null,
+                            iconName: location.iconName || null,
                             url,
                             destinationUrl,
-                            coordinates: new URL(destinationUrl).searchParams.get("destination")
+                            coordinates
                         }
                     })
                 )
