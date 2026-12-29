@@ -57,176 +57,171 @@ const resolveIconFields = async (title, description) => {
     }
 };
 
+const isGoogleMapsHost = (hostname) =>
+    hostname === "maps.app.goo.gl" ||
+    hostname === "goo.gl" ||
+    hostname === "google.com" ||
+    hostname.endsWith(".google.com");
+
+const parseValidLatLng = (value) => {
+    const match = String(value).match(
+        /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/
+    );
+
+    if (!match) return null;
+
+    const lat = Number(match[1]);
+    const lng = Number(match[2]);
+
+    if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        Math.abs(lat) > 90 ||
+        Math.abs(lng) > 180
+    ) {
+        return null;
+    }
+
+    return { lat, lng, coordinates: `${lat},${lng}` };
+};
+
+const extractGoogleMapsDetails = (finalUrl) => {
+    const decodedUrl = decodeURIComponent(finalUrl.href);
+    let coords = null;
+    let addressDestination = null;
+
+    // 1. Actual pinned coordinates
+    const pinMatch = decodedUrl.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/);
+    if (pinMatch) {
+        coords = parseValidLatLng(`${pinMatch[1]},${pinMatch[2]}`);
+    }
+
+    // 2. Query parameters
+    const destinationParams = ["destination", "daddr", "query", "q", "ll", "center"];
+    if (!coords) {
+        for (const param of destinationParams) {
+            const value = finalUrl.searchParams.get(param);
+            if (!value) continue;
+
+            const parsed = parseValidLatLng(value);
+            if (parsed) {
+                coords = parsed;
+                break;
+            }
+
+            if (!addressDestination && value.trim() && ["destination", "daddr", "query", "q"].includes(param)) {
+                addressDestination = value.trim();
+            }
+        }
+    }
+
+    // 3. Search URL coordinates
+    if (!coords) {
+        const decodedPath = decodeURIComponent(finalUrl.pathname).replace(/\+/g, " ");
+        const searchMatch = decodedPath.match(
+            /\/search\/\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/
+        );
+        if (searchMatch) {
+            coords = parseValidLatLng(`${searchMatch[1]},${searchMatch[2]}`);
+        }
+    }
+
+    // 4. Place URL coordinates or place name
+    if (!coords) {
+        const placeMatch = finalUrl.pathname.match(/\/place\/([^/]+)/);
+        if (placeMatch) {
+            const placeName = decodeURIComponent(placeMatch[1]).replace(/\+/g, " ").trim();
+            coords = parseValidLatLng(placeName);
+            if (!coords && placeName) {
+                addressDestination = placeName;
+            }
+        }
+    }
+
+    // 5. Map center coordinates (fallback)
+    const centerMatch = decodedUrl.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+    const centerCoords = centerMatch ? parseValidLatLng(`${centerMatch[1]},${centerMatch[2]}`) : null;
+
+    return {
+        coords: coords || centerCoords,
+        hasExactCoords: Boolean(coords),
+        addressDestination,
+    };
+};
+
+const fetchResolvedGoogleMapsUrl = async (url) => {
+    if (!url || typeof url !== "string") return null;
+
+    const inputUrl = new URL(url.trim());
+    if (
+        !["https:", "http:"].includes(inputUrl.protocol) ||
+        !isGoogleMapsHost(inputUrl.hostname)
+    ) {
+        return null;
+    }
+
+    const response = await fetch(inputUrl.href, {
+        redirect: "follow",
+        signal: AbortSignal.timeout(10000),
+        headers: {
+            "User-Agent": "Mozilla/5.0"
+        }
+    });
+
+    if (!response.ok) return null;
+
+    const finalUrl = new URL(response.url);
+    if (!isGoogleMapsHost(finalUrl.hostname)) return null;
+
+    return finalUrl;
+};
+
+const buildGoogleMapsNavigationUrl = (destination) => {
+    const destinationUrl = new URL("https://www.google.com/maps/dir/");
+    destinationUrl.search = new URLSearchParams({
+        api: "1",
+        destination,
+        travelmode: "driving",
+        dir_action: "navigate"
+    }).toString();
+    return destinationUrl.href;
+};
+
+const resolveGoogleMapsCoordinates = async (url) => {
+    try {
+        const finalUrl = await fetchResolvedGoogleMapsUrl(url);
+        if (!finalUrl) return null;
+
+        const { coords } = extractGoogleMapsDetails(finalUrl);
+        if (!coords) return null;
+
+        return {
+            lat: coords.lat,
+            lng: coords.lng,
+            coordinates: coords.coordinates,
+            destinationUrl: buildGoogleMapsNavigationUrl(coords.coordinates),
+        };
+    } catch (error) {
+        console.error("Resolve Google Maps coordinates error:", error);
+        return null;
+    }
+};
+
 const getDestinationUrl = async (url) => {
     try {
-        if (!url || typeof url !== "string") return url;
+        const finalUrl = await fetchResolvedGoogleMapsUrl(url);
+        if (!finalUrl) return url;
 
-        const isGoogleHost = (hostname) =>
-            hostname === "maps.app.goo.gl" ||
-            hostname === "goo.gl" ||
-            hostname === "google.com" ||
-            hostname.endsWith(".google.com");
-
-        const inputUrl = new URL(url);
-
-        if (
-            !["https:", "http:"].includes(inputUrl.protocol) ||
-            !isGoogleHost(inputUrl.hostname)
-        ) {
-            return url;
-        }
-
-        const response = await fetch(inputUrl.href, {
-            redirect: "follow",
-            signal: AbortSignal.timeout(10000),
-            headers: {
-                "User-Agent": "Mozilla/5.0"
-            }
-        });
-
-        if (!response.ok) return url;
-
-        const finalUrl = new URL(response.url);
-
-        if (!isGoogleHost(finalUrl.hostname)) return url;
-
-        const decodedUrl = decodeURIComponent(finalUrl.href);
-
-        let destination = null;
-
-        // Validate and format coordinates
-        const getValidCoordinates = (value) => {
-            const match = String(value).match(
-                /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/
-            );
-
-            if (!match) return null;
-
-            const lat = Number(match[1]);
-            const lng = Number(match[2]);
-
-            if (
-                !Number.isFinite(lat) ||
-                !Number.isFinite(lng) ||
-                Math.abs(lat) > 90 ||
-                Math.abs(lng) > 180
-            ) {
-                return null;
-            }
-
-            return `${lat},${lng}`;
-        };
-
-        // 1. Actual pinned coordinates
-        const pinMatch = decodedUrl.match(
-            /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/
-        );
-
-        if (pinMatch) {
-            destination = getValidCoordinates(
-                `${pinMatch[1]},${pinMatch[2]}`
-            );
-        }
-
-        // 2. Destination coordinates or address
-        const destinationParams = [
-            "destination",
-            "daddr",
-            "query",
-            "q"
-        ];
-
-        let addressDestination = null;
-
-        if (!destination) {
-            for (const param of destinationParams) {
-                const value = finalUrl.searchParams.get(param);
-
-                if (!value) continue;
-
-                const coordinates = getValidCoordinates(value);
-
-                if (coordinates) {
-                    destination = coordinates;
-                    break;
-                }
-
-                if (!addressDestination && value.trim()) {
-                    addressDestination = value.trim();
-                }
-            }
-        }
-
-        // 3. Search URL coordinates
-        if (!destination) {
-            const decodedPath = decodeURIComponent(finalUrl.pathname).replace(/\+/g, " ");
-            const searchMatch = decodedPath.match(
-                /\/search\/\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/
-            );
-
-            if (searchMatch) {
-                destination = getValidCoordinates(
-                    `${searchMatch[1]},${searchMatch[2]}`
-                );
-            }
-        }
-
-        // 4. Place URL coordinates or place name
-        if (!destination) {
-            const placeMatch = finalUrl.pathname.match(
-                /\/place\/([^/]+)/
-            );
-
-            if (placeMatch) {
-                const placeName = decodeURIComponent(placeMatch[1])
-                    .replace(/\+/g, " ")
-                    .trim();
-
-                destination = getValidCoordinates(placeName);
-
-                if (!destination && placeName) {
-                    addressDestination = placeName;
-                }
-            }
-        }
-
-        // 5. Use address if coordinates aren't available
-        if (!destination && addressDestination) {
-            destination = addressDestination;
-        }
-
-        // 6. Map center coordinates (last fallback)
-        if (!destination) {
-            const centerMatch = decodedUrl.match(
-                /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/
-            );
-
-            if (centerMatch) {
-                destination = getValidCoordinates(
-                    `${centerMatch[1]},${centerMatch[2]}`
-                );
-            }
-        }
+        const { coords, hasExactCoords, addressDestination } = extractGoogleMapsDetails(finalUrl);
+        const destination = hasExactCoords
+            ? coords.coordinates
+            : addressDestination || coords?.coordinates || null;
 
         if (!destination) {
             return url;
         }
 
-        // Generate navigation URL
-        const destinationUrl = new URL(
-            "https://www.google.com/maps/dir/"
-        );
-
-        destinationUrl.search = new URLSearchParams({
-            api: "1",
-            destination,
-            travelmode: "driving",
-            dir_action: "navigate"
-        }).toString();
-
-
-        return destinationUrl.href;
-
+        return buildGoogleMapsNavigationUrl(destination);
     } catch (error) {
         console.error("Destination URL error:", error);
         return url;
@@ -265,6 +260,7 @@ async function connectToMongoDB() {
         const userCollection = db.collection("users")
         const locationCollection = db.collection("locations")
         const clickHistoryCollection = db.collection("clickHistory")
+        const historyCollection = db.collection("history")
 
 
 
@@ -408,6 +404,7 @@ async function connectToMongoDB() {
             theme: "dark",
             favoriteFirst: false,
             paginationLimit: 20,
+            trackHistory: false,
         }
 
         app.get("/user", async (req, res) => {
@@ -466,25 +463,64 @@ async function connectToMongoDB() {
             }
         })
         // * profile update 
-        // Update user profile (displayName & photoURL)
+        // Update user profile (displayName, photoURL & optional homeAddress)
         app.patch("/user", async (req, res) => {
             try {
-                const { email, displayName, photoURL } = req.body;
+                const { email, displayName, photoURL, homeAddress } = req.body;
 
                 if (!email || !displayName?.trim()) {
                     return res.status(400).send({ message: "Email and displayName are required" });
                 }
 
-                const query = { email };
-                const updateDoc = {
-                    $set: {
-                        displayName: displayName.trim(),
-                        photoURL: photoURL || "",
-                    },
+                const normalizedEmail = email.trim();
+                const query = { email: normalizedEmail };
+                const updateFields = {
+                    displayName: displayName.trim(),
+                    photoURL: photoURL || "",
+                    updatedAt: new Date(),
                 };
 
+                if (homeAddress !== undefined) {
+                    if (typeof homeAddress !== "string") {
+                        return res.status(400).send({ message: "Invalid homeAddress format" });
+                    }
 
-                const result = await userCollection.updateOne(query, updateDoc);
+                    const trimmedHomeAddress = homeAddress.trim();
+                    if (!trimmedHomeAddress) {
+                        updateFields.homeAddress = "";
+                        updateFields.homeLocation = null;
+                    } else {
+                        const existingUser = await userCollection.findOne(
+                            query,
+                            { projection: { homeAddress: 1, homeLocation: 1 } }
+                        );
+                        const hasExistingCoords =
+                            existingUser?.homeAddress === trimmedHomeAddress &&
+                            Number.isFinite(existingUser?.homeLocation?.lat) &&
+                            Number.isFinite(existingUser?.homeLocation?.lng);
+
+                        if (hasExistingCoords) {
+                            updateFields.homeAddress = trimmedHomeAddress;
+                            updateFields.homeLocation = existingUser.homeLocation;
+                        } else {
+                            const resolved = await resolveGoogleMapsCoordinates(trimmedHomeAddress);
+                            if (!resolved) {
+                                return res.status(400).send({
+                                    message: "Could not extract coordinates from the Home Address link. Please enter a valid Google Maps link.",
+                                });
+                            }
+                            updateFields.homeAddress = trimmedHomeAddress;
+                            updateFields.homeLocation = {
+                                lat: resolved.lat,
+                                lng: resolved.lng,
+                                coordinates: resolved.coordinates,
+                                destinationUrl: resolved.destinationUrl,
+                            };
+                        }
+                    }
+                }
+
+                const result = await userCollection.updateOne(query, { $set: updateFields });
 
                 res.send(result);
             } catch (error) {
@@ -500,6 +536,14 @@ async function connectToMongoDB() {
                 }
                 const projection = { projection: { _id: 0, settings: 1 } }
                 const result = await userCollection.findOne({ email }, projection)
+                if (result) {
+                    const settings = result.settings || {}
+                    result.settings = {
+                        ...defaultUserSettings,
+                        ...settings,
+                        trackHistory: typeof settings.trackHistory === "boolean" ? settings.trackHistory : false,
+                    }
+                }
                 res.send(result)
             } catch (error) {
                 res.status(500).send({ message: "Failed to fetch settings" })
@@ -551,9 +595,13 @@ async function connectToMongoDB() {
                     }
                 }
 
-                const locations = await locationCollection
-                    .find({ email }, projection)
-                    .toArray()
+                const [locations, userDoc] = await Promise.all([
+                    locationCollection.find({ email }, projection).toArray(),
+                    userCollection.findOne(
+                        { email },
+                        { projection: { _id: 0, homeAddress: 1, homeLocation: 1 } }
+                    )
+                ])
 
                 const result = await Promise.all(
                     locations.map(async (location) => {
@@ -579,6 +627,29 @@ async function connectToMongoDB() {
                         }
                     })
                 )
+
+                const homeLoc = userDoc?.homeLocation
+                if (
+                    homeLoc &&
+                    Number.isFinite(homeLoc.lat) &&
+                    Number.isFinite(homeLoc.lng)
+                ) {
+                    const homeCoords = `${homeLoc.lat},${homeLoc.lng}`
+                    result.unshift({
+                        _id: "home-location",
+                        locationName: "Home",
+                        owner: "",
+                        iconLibrary: "lucide",
+                        iconPack: "lucide",
+                        iconName: "Home",
+                        url: userDoc.homeAddress || homeLoc.destinationUrl || "",
+                        destinationUrl: homeLoc.destinationUrl || userDoc.homeAddress || "",
+                        coordinates: homeCoords,
+                        lat: homeLoc.lat,
+                        lng: homeLoc.lng,
+                        isHome: true,
+                    })
+                }
 
                 res.send(result)
             } catch (error) {
@@ -613,8 +684,191 @@ async function connectToMongoDB() {
             }
         })
 
+        // * history
+        app.get("/history", async (req, res) => {
+            try {
+                const { email, skip, limit, search, owner, favoritesOnly, from, to, sort } = req.query
+
+                if (typeof email !== "string" || !email.trim()) {
+                    return res.status(400).send({ message: "Email is required" })
+                }
+
+                const normalizedEmail = email.trim()
+                const parsedSkip = Math.max(0, Number.parseInt(skip, 10) || 0)
+                const rawLimit = Number.parseInt(limit, 10)
+                const parsedLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 50
+                const sortDirection = sort === "oldest" ? 1 : -1
+
+                const baseMatch = { email: normalizedEmail }
+                const createdAtFilter = {}
+                if (typeof from === "string" && from.trim()) {
+                    const fromDate = new Date(from)
+                    if (!Number.isNaN(fromDate.getTime())) {
+                        createdAtFilter.$gte = fromDate
+                    }
+                }
+                if (typeof to === "string" && to.trim()) {
+                    const toDate = new Date(to)
+                    if (!Number.isNaN(toDate.getTime())) {
+                        createdAtFilter.$lte = toDate
+                    }
+                }
+                if (Object.keys(createdAtFilter).length > 0) {
+                    baseMatch.createdAt = createdAtFilter
+                }
+
+                const locationMatch = {}
+                if (typeof search === "string" && search.trim()) {
+                    const escapedSearch = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+                    locationMatch.$or = [
+                        { "location.locationName": { $regex: escapedSearch, $options: "i" } },
+                        { "location.description": { $regex: escapedSearch, $options: "i" } }
+                    ]
+                }
+                if (typeof owner === "string" && owner.trim()) {
+                    locationMatch["location.owner"] = owner.trim()
+                }
+                if (favoritesOnly === "true") {
+                    locationMatch["location.isFavorite"] = true
+                }
+
+                const pipeline = [
+                    { $match: baseMatch },
+                    { $sort: { createdAt: sortDirection, _id: sortDirection } },
+                    {
+                        $lookup: {
+                            from: "locations",
+                            localField: "locationId",
+                            foreignField: "_id",
+                            as: "location"
+                        }
+                    },
+                    { $unwind: "$location" }
+                ]
+
+                if (Object.keys(locationMatch).length > 0) {
+                    pipeline.push({ $match: locationMatch })
+                }
+
+                pipeline.push({
+                    $facet: {
+                        result: [
+                            { $skip: parsedSkip },
+                            { $limit: parsedLimit },
+                            {
+                                $project: {
+                                    _id: 1,
+                                    email: 1,
+                                    createdAt: 1,
+                                    location: 1
+                                }
+                            }
+                        ],
+                        meta: [{ $count: "totalCount" }]
+                    }
+                })
+
+                const [aggregated] = await historyCollection.aggregate(pipeline).toArray()
+                const result = aggregated?.result || []
+                const totalCount = aggregated?.meta?.[0]?.totalCount || 0
+
+                res.send({ result, totalCount })
+            } catch (error) {
+                console.error("History fetch error:", error)
+                res.status(500).send({ message: "Failed to fetch history" })
+            }
+        })
+
+        app.post("/history", async (req, res) => {
+            try {
+                const { email, locationId } = req.body || {}
+
+                if (typeof email !== "string" || !email.trim()) {
+                    return res.status(400).send({ message: "Email is required" })
+                }
+
+                if (typeof locationId !== "string" || !ObjectId.isValid(locationId)) {
+                    return res.status(400).send({ message: "Valid locationId is required" })
+                }
+
+                const historyEntry = {
+                    email: email.trim(),
+                    locationId: new ObjectId(locationId),
+                    createdAt: new Date()
+                }
+
+                const result = await historyCollection.insertOne(historyEntry)
+                res.send(result)
+            } catch (error) {
+                console.error("History save error:", error)
+                res.status(500).send({ message: "Failed to save history" })
+            }
+        })
+
+        app.delete("/history", async (req, res) => {
+            try {
+                const rawIds = req.body?.ids
+                const rawEmail = req.body?.email ?? req.query?.email
+
+                if (typeof rawEmail !== "string" || !rawEmail.trim()) {
+                    return res.status(400).send({ message: "Email is required" })
+                }
+
+                const uniqueValidIds = Array.isArray(rawIds)
+                    ? [...new Set(rawIds.filter((id) => typeof id === "string" && ObjectId.isValid(id)))]
+                    : []
+
+                if (uniqueValidIds.length === 0) {
+                    return res.status(400).send({ message: "At least one valid history id is required" })
+                }
+
+                const objectIds = uniqueValidIds.map((id) => new ObjectId(id))
+                const result = await historyCollection.deleteMany({
+                    _id: { $in: objectIds },
+                    email: rawEmail.trim()
+                })
+
+                if (result.deletedCount === 0) {
+                    return res.status(404).send({ message: "No matching history entries found" })
+                }
+
+                res.send({ deletedCount: result.deletedCount })
+            } catch (error) {
+                console.error("Bulk history delete error:", error)
+                res.status(500).send({ message: "Failed to delete history entries" })
+            }
+        })
+
+        app.delete("/history/:id", async (req, res) => {
+            try {
+                const { id } = req.params
+                const rawEmail = req.query?.email ?? req.body?.email
+
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).send({ message: "Valid id is required" })
+                }
+
+                const query = { _id: new ObjectId(id) }
+                if (typeof rawEmail === "string" && rawEmail.trim()) {
+                    query.email = rawEmail.trim()
+                }
+
+                const result = await historyCollection.deleteOne(query)
+
+                if (result.deletedCount === 0) {
+                    return res.status(404).send({ message: "History entry not found" })
+                }
+
+                res.send(result)
+            } catch (error) {
+                console.error("History delete error:", error)
+                res.status(500).send({ message: "Failed to delete history" })
+            }
+        })
+
 
         await userCollection.createIndex({ email: 1 }, { unique: true }, undefined);
+        await historyCollection.createIndex({ email: 1, createdAt: -1, _id: -1 });
         console.log("You successfully connected to MongoDB!")
 
     } catch (err) {

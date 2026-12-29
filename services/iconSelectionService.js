@@ -2,7 +2,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const CATALOG_PATH = path.join(__dirname, "..", "data", "icon-catalog.json");
+const GEMINI_MODEL = "gemini-3.5-flash-lite";
 const GEMINI_TIMEOUT_MS = 9000;
+
+function getGeminiApiKey() {
+    return (process.env.GEMINI_API_KEY || "").trim();
+}
 const ICONIFY_TIMEOUT_MS = 5000;
 const CANDIDATE_LIMIT = 48;
 const onlineCache = new Map();
@@ -132,9 +137,9 @@ function rankCandidates(title, description, source = getCatalog(), limit = CANDI
 }
 
 async function callGemini(title, description, candidates) {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = getGeminiApiKey();
     if (!apiKey || !candidates.length) return null;
-    const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+    const model = GEMINI_MODEL;
     const validIds = candidates.map(iconId);
     const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
@@ -206,19 +211,20 @@ async function searchIconify(title, description, keywords) {
 async function suggestLocationIcon(title, description = "") {
     const cleanTitle = title.trim().slice(0, 160);
     const cleanDescription = typeof description === "string" ? description.trim().slice(0, 500) : "";
+    const geminiApiKey = getGeminiApiKey();
     const localCandidates = rankCandidates(cleanTitle, cleanDescription);
     if (localCandidates.length) {
         try {
             const selected = await callGemini(cleanTitle, cleanDescription, localCandidates);
             if (selected) return { ...selected, source: "local" };
-            if (!process.env.GEMINI_API_KEY) return { ...localCandidates[0], source: "local-rank" };
+            if (!geminiApiKey) return { ...localCandidates[0], source: "local-rank" };
         } catch (error) {
             console.error("Local icon selection failed:", error.message);
             return { ...localCandidates[0], source: "local-rank" };
         }
     }
 
-    if (process.env.GEMINI_API_KEY) {
+    if (geminiApiKey) {
         try {
             const onlineCandidates = await searchIconify(cleanTitle, cleanDescription, localCandidates.slice(0, 12).flatMap((entry) => entry.keywords));
             if (onlineCandidates.length) {
