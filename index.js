@@ -396,15 +396,19 @@ const deleteImage = async (publicId) => {
 };
 
 const deleteMultipleImages = async (publicIds) => {
-    if (!publicIds?.length) return null
-    await cloudinary.api.delete_resources(
-        publicIds,
-        {
-            resource_type: "image",
-            type: "upload",
-            invalidate: true
-        }
-    );
+    const validIds = [...new Set((Array.isArray(publicIds) ? publicIds : []).filter(Boolean))];
+    if (validIds.length === 0) return null;
+    for (let i = 0; i < validIds.length; i += 100) {
+        const batch = validIds.slice(i, i + 100);
+        await cloudinary.api.delete_resources(
+            batch,
+            {
+                resource_type: "image",
+                type: "upload",
+                invalidate: true
+            }
+        );
+    }
 }
 
 
@@ -528,19 +532,106 @@ async function connectToMongoDB() {
         })
 
         app.delete("/location/:id", async (req, res) => {
-            const { id } = req.params
-            const query = { _id: new ObjectId(id) }
-            const projection = { projection: { _id: 0, images: 1 } }
+            try {
+                const { id } = req.params
+                if (!ObjectId.isValid(id)) {
+                    return res.status(400).send({ message: "Valid location id is required" })
+                }
 
-            const location = await locationCollection.findOne(query, projection)
+                const objectId = new ObjectId(id)
+                const query = { _id: objectId }
+                const projection = { projection: { _id: 0, images: 1 } }
 
-            if (location.images.length > 0) {
-                deleteMultipleImages(location.images.map((image) => image.public_id))
+                const location = await locationCollection.findOne(query, projection)
+                if (!location) {
+                    return res.status(404).send({ message: "Location not found" })
+                }
+
+                const publicIds = (Array.isArray(location.images) ? location.images : [])
+                    .map((image) => image?.public_id)
+                    .filter(Boolean)
+
+                if (publicIds.length > 0) {
+                    deleteMultipleImages(publicIds).catch((err) =>
+                        console.error("Cloudinary image delete error:", err)
+                    )
+                }
+
+                const [result] = await Promise.all([
+                    locationCollection.deleteOne(query),
+                    historyCollection.deleteMany({ locationId: { $in: [objectId, id] } }),
+                ])
+
+                res.send(result)
+            } catch (error) {
+                console.error("Location delete error:", error)
+                res.status(500).send({ message: "Failed to delete location" })
             }
+        })
 
-            const result = await locationCollection.deleteOne(query)
+        app.delete("/locations", async (req, res) => {
+            try {
+                const rawIds = req.body?.ids
+                const rawEmail = req.body?.email ?? req.query?.email
 
-            res.send(result)
+                if (typeof rawEmail !== "string" || !rawEmail.trim()) {
+                    return res.status(400).send({ message: "Email is required" })
+                }
+
+                const normalizedEmail = rawEmail.trim()
+                const uniqueValidIds = Array.isArray(rawIds)
+                    ? [...new Set(rawIds.filter((id) => typeof id === "string" && ObjectId.isValid(id)))]
+                    : []
+
+                if (uniqueValidIds.length === 0) {
+                    return res.status(400).send({ message: "At least one valid location id is required" })
+                }
+
+                const objectIds = uniqueValidIds.map((id) => new ObjectId(id))
+                const matchingLocations = await locationCollection
+                    .find(
+                        { _id: { $in: objectIds }, email: normalizedEmail },
+                        { projection: { _id: 1, images: 1 } }
+                    )
+                    .toArray()
+
+                if (matchingLocations.length === 0) {
+                    return res.status(404).send({ message: "No matching locations found" })
+                }
+
+                const matchedObjectIds = matchingLocations.map((loc) => loc._id)
+                const matchedStringIds = matchedObjectIds.map((oid) => oid.toString())
+                const publicIds = matchingLocations.flatMap((loc) =>
+                    (Array.isArray(loc.images) ? loc.images : [])
+                        .map((image) => image?.public_id)
+                        .filter(Boolean)
+                )
+
+                if (publicIds.length > 0) {
+                    deleteMultipleImages(publicIds).catch((err) =>
+                        console.error("Bulk Cloudinary image delete error:", err)
+                    )
+                }
+
+                const [deleteResult, historyResult] = await Promise.all([
+                    locationCollection.deleteMany({
+                        _id: { $in: matchedObjectIds },
+                        email: normalizedEmail,
+                    }),
+                    historyCollection.deleteMany({
+                        email: normalizedEmail,
+                        locationId: { $in: [...matchedObjectIds, ...matchedStringIds] },
+                    }),
+                ])
+
+                res.send({
+                    deletedCount: deleteResult.deletedCount,
+                    deletedHistoryCount: historyResult.deletedCount,
+                })
+            } catch (error) {
+                console.error("Bulk location delete error:", error)
+                res.status(500).send({ message: "Failed to delete locations" })
+            }
         })
 
         // * get all owner names 
