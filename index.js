@@ -86,7 +86,12 @@ const parseValidLatLng = (value) => {
 };
 
 const extractGoogleMapsDetails = (finalUrl) => {
-    const decodedUrl = decodeURIComponent(finalUrl.href);
+    let decodedUrl = finalUrl.href;
+    try {
+        decodedUrl = decodeURIComponent(finalUrl.href);
+    } catch {
+        decodedUrl = finalUrl.href;
+    }
     let coords = null;
     let addressDestination = null;
 
@@ -187,12 +192,118 @@ const buildGoogleMapsNavigationUrl = (destination) => {
     return destinationUrl.href;
 };
 
+const extractGoogleCid = (finalUrl) => {
+    const directCid = finalUrl.searchParams.get("cid");
+    if (directCid && /^\d+$/.test(directCid.trim())) {
+        return directCid.trim();
+    }
+
+    let decodedHref = finalUrl.href;
+    try {
+        decodedHref = decodeURIComponent(finalUrl.href);
+    } catch {
+        decodedHref = finalUrl.href;
+    }
+
+    const ftid =
+        finalUrl.searchParams.get("ftid") ||
+        decodedHref.match(/(?:!1s|[?&]ftid=)(0x[0-9a-f]+:0x[0-9a-f]+)/i)?.[1];
+
+    if (!ftid) return null;
+
+    const hexCid = ftid.split(":")[1];
+    if (!hexCid) return null;
+
+    try {
+        return BigInt(hexCid).toString();
+    } catch {
+        return null;
+    }
+};
+
+const parseGoogleEmbedCoordinates = (html) => {
+    if (typeof html !== "string" || !html) return null;
+
+    let lat = null;
+    let lng = null;
+
+    const entityMatch = html.match(/\[(-?\d+\.\d+),(-?\d+\.\d+)\],"\d+"/);
+    if (entityMatch) {
+        lat = Number(entityMatch[1]);
+        lng = Number(entityMatch[2]);
+    } else {
+        const cameraMatch = html.match(/\[\[\[-?\d+(?:\.\d+)?,(-?\d+\.\d+),(-?\d+\.\d+)\],\[0,0,0\]/);
+        if (cameraMatch) {
+            lat = Number(cameraMatch[2]);
+            lng = Number(cameraMatch[1]);
+        }
+    }
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return null;
+    }
+
+    const roundedLat = Number(lat.toFixed(7));
+    const roundedLng = Number(lng.toFixed(7));
+    return parseValidLatLng(`${roundedLat},${roundedLng}`);
+};
+
+const fetchGoogleEmbedCoordinates = async ({ cid, query }) => {
+    const fetchEmbed = async (params) => {
+        try {
+            const embedUrl = new URL("https://maps.google.com/maps");
+            embedUrl.search = new URLSearchParams({
+                ...params,
+                hl: "en",
+                output: "embed",
+            }).toString();
+
+            const response = await fetch(embedUrl.href, {
+                signal: AbortSignal.timeout(8000),
+                headers: {
+                    "User-Agent": "Mozilla/5.0",
+                },
+            });
+
+            if (!response.ok) return null;
+            const html = await response.text();
+            return parseGoogleEmbedCoordinates(html);
+        } catch {
+            return null;
+        }
+    };
+
+    if (cid) {
+        const cidCoords = await fetchEmbed({ cid });
+        if (cidCoords) {
+            return { coords: cidCoords, isExactPin: true };
+        }
+    }
+
+    if (query && typeof query === "string" && query.trim()) {
+        const queryCoords = await fetchEmbed({ q: query.trim() });
+        if (queryCoords) {
+            return { coords: queryCoords, isExactPin: false };
+        }
+    }
+
+    return null;
+};
+
 const resolveGoogleMapsCoordinates = async (url) => {
     try {
         const finalUrl = await fetchResolvedGoogleMapsUrl(url);
         if (!finalUrl) return null;
 
-        const { coords } = extractGoogleMapsDetails(finalUrl);
+        let { coords, addressDestination } = extractGoogleMapsDetails(finalUrl);
+        if (!coords) {
+            const embedResolved = await fetchGoogleEmbedCoordinates({
+                cid: extractGoogleCid(finalUrl),
+                query: addressDestination,
+            });
+            coords = embedResolved?.coords || null;
+        }
+
         if (!coords) return null;
 
         return {
@@ -207,24 +318,69 @@ const resolveGoogleMapsCoordinates = async (url) => {
     }
 };
 
-const getDestinationUrl = async (url) => {
+const extractCoordinatesFromUrlString = (url) => {
+    if (!url || typeof url !== "string") return null;
+    try {
+        const parsedUrl = new URL(url.trim());
+        if (!["https:", "http:"].includes(parsedUrl.protocol)) {
+            return null;
+        }
+        const { coords } = extractGoogleMapsDetails(parsedUrl);
+        return coords || null;
+    } catch {
+        return null;
+    }
+};
+
+const resolveLocationMapData = async (url) => {
+    const fallbackCoords = extractCoordinatesFromUrlString(url);
+    const fallbackResult = {
+        destinationUrl: url || "",
+        coordinates: fallbackCoords ? fallbackCoords.coordinates : null,
+        lat: fallbackCoords ? fallbackCoords.lat : null,
+        lng: fallbackCoords ? fallbackCoords.lng : null,
+    };
+
+    if (!url || typeof url !== "string" || !url.trim()) {
+        return fallbackResult;
+    }
+
     try {
         const finalUrl = await fetchResolvedGoogleMapsUrl(url);
-        if (!finalUrl) return url;
+        if (!finalUrl) return fallbackResult;
 
         const { coords, hasExactCoords, addressDestination } = extractGoogleMapsDetails(finalUrl);
-        const destination = hasExactCoords
-            ? coords.coordinates
-            : addressDestination || coords?.coordinates || null;
+        let resolvedCoords = coords || null;
+        let hasExactPin = hasExactCoords;
 
-        if (!destination) {
-            return url;
+        if (!resolvedCoords) {
+            const embedResolved = await fetchGoogleEmbedCoordinates({
+                cid: extractGoogleCid(finalUrl),
+                query: addressDestination,
+            });
+            if (embedResolved?.coords) {
+                resolvedCoords = embedResolved.coords;
+                hasExactPin = embedResolved.isExactPin;
+            }
         }
 
-        return buildGoogleMapsNavigationUrl(destination);
+        if (!resolvedCoords) {
+            resolvedCoords = fallbackCoords;
+        }
+
+        const destination = hasExactPin && resolvedCoords
+            ? resolvedCoords.coordinates
+            : addressDestination || resolvedCoords?.coordinates || null;
+
+        return {
+            destinationUrl: destination ? buildGoogleMapsNavigationUrl(destination) : url,
+            coordinates: resolvedCoords ? resolvedCoords.coordinates : null,
+            lat: resolvedCoords ? resolvedCoords.lat : null,
+            lng: resolvedCoords ? resolvedCoords.lng : null,
+        };
     } catch (error) {
         console.error("Destination URL error:", error);
-        return url;
+        return fallbackResult;
     }
 };
 
@@ -315,10 +471,15 @@ async function connectToMongoDB() {
                     if (
                         typeof data.mapUrl === "string" &&
                         data.mapUrl.trim() &&
-                        data.mapUrl !== existing.mapUrl
+                        data.mapUrl.trim() !== (existing.mapUrl || "").trim()
                     ) {
-                        const destinationUrl = await getDestinationUrl(data.mapUrl);
-                        data.destinationUrl = destinationUrl || data.mapUrl;
+                        const trimmedMapUrl = data.mapUrl.trim();
+                        const mapData = await resolveLocationMapData(trimmedMapUrl);
+                        data.mapUrl = trimmedMapUrl;
+                        data.destinationUrl = mapData.destinationUrl || trimmedMapUrl;
+                        data.coordinates = mapData.coordinates;
+                        data.lat = mapData.lat;
+                        data.lng = mapData.lng;
                     }
 
                     if (!data.iconName) {
@@ -347,10 +508,15 @@ async function connectToMongoDB() {
         app.post("/location", async (req, res) => {
             try {
                 const data = { ...(req.body || {}) };
+                const mapUrl = typeof data.mapUrl === "string" ? data.mapUrl.trim() : data.mapUrl;
+                data.mapUrl = mapUrl;
                 data.createdAt = new Date();
                 data.updatedAt = new Date();
-                const destinationUrl = await getDestinationUrl(data.mapUrl);
-                data.destinationUrl = destinationUrl || data.mapUrl;
+                const mapData = await resolveLocationMapData(mapUrl);
+                data.destinationUrl = mapData.destinationUrl || mapUrl;
+                data.coordinates = mapData.coordinates;
+                data.lat = mapData.lat;
+                data.lng = mapData.lng;
                 if (!data.iconName) {
                     Object.assign(data, await resolveIconFields(data.locationName, data.description));
                 }
@@ -591,7 +757,10 @@ async function connectToMongoDB() {
                         iconPack: 1,
                         iconName: 1,
                         mapUrl: 1,
-                        destinationUrl: 1
+                        destinationUrl: 1,
+                        coordinates: 1,
+                        lat: 1,
+                        lng: 1
                     }
                 }
 
@@ -603,30 +772,31 @@ async function connectToMongoDB() {
                     )
                 ])
 
-                const result = await Promise.all(
-                    locations.map(async (location) => {
-                        const url = location.destinationUrl || location.mapUrl
-                        const destinationUrl = await getDestinationUrl(url)
-                        let coordinates = null
-                        try {
-                            coordinates = new URL(destinationUrl).searchParams.get("destination")
-                        } catch {
-                            coordinates = null
-                        }
+                const result = locations.map((location) => {
+                    const url = location.destinationUrl || location.mapUrl || ""
+                    const destinationUrl = location.destinationUrl || location.mapUrl || ""
+                    const parsedStored =
+                        (location.coordinates ? parseValidLatLng(location.coordinates) : null) ||
+                        (Number.isFinite(location.lat) && Number.isFinite(location.lng)
+                            ? parseValidLatLng(`${location.lat},${location.lng}`)
+                            : null) ||
+                        extractCoordinatesFromUrlString(destinationUrl) ||
+                        extractCoordinatesFromUrlString(location.mapUrl)
 
-                        return {
-                            _id: location._id,
-                            locationName: location.locationName || "",
-                            owner: location.owner || "",
-                            iconLibrary: location.iconLibrary || null,
-                            iconPack: location.iconPack || null,
-                            iconName: location.iconName || null,
-                            url,
-                            destinationUrl,
-                            coordinates
-                        }
-                    })
-                )
+                    return {
+                        _id: location._id,
+                        locationName: location.locationName || "",
+                        owner: location.owner || "",
+                        iconLibrary: location.iconLibrary || null,
+                        iconPack: location.iconPack || null,
+                        iconName: location.iconName || null,
+                        url,
+                        destinationUrl,
+                        coordinates: parsedStored ? parsedStored.coordinates : null,
+                        lat: parsedStored ? parsedStored.lat : null,
+                        lng: parsedStored ? parsedStored.lng : null,
+                    }
+                })
 
                 const homeLoc = userDoc?.homeLocation
                 if (
